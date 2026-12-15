@@ -1,9 +1,13 @@
-#ejecutar pip install -r requirements.txt
-#a partir de python 3.14, da problemas pygame. se puede usra el comunity edition
+#ejecutar: pip install -r requirements.txt
+#tkinter viene incluido con Python (en Linux puede ser necesario: sudo apt install python3-tk)
+
+#graficos y geometria. A partir de python 3.14 pygame da problemas: se usa la community edition
 pygame-ce
 
-#analisis de datos
+#analisis de datos de los experimentos (main_new)
+numpy
 pandas
+openpyxl
 
-#graficas
+#graficas de los experimentos (main_new)
 matplotlib

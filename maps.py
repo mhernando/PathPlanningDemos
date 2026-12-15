@@ -220,7 +220,8 @@ class BaseMap:
 
     def checkSegment(self, p1, p2):
         for ob in self._obs:
-            if ob.clipline(p1,p2):
+            #both directions: clipline is not symmetric when the segment grazes a corner
+            if ob.clipline(p1,p2) or ob.clipline(p2,p1):
                 return False
         return True
 

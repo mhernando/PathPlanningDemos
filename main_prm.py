@@ -41,18 +41,23 @@ context = {
     "query_time": 0.0,  #computation time of the last query
 }
 
-# (name, value, class). Visibility PRM will be added here
+# (name, value, class)
 planners = [
     ("(1) Basic PRM", 0, PRM),
     ("(2) Lazy PRM (single query)", 1, LazyPRM),
+    ("(3) Visibility PRM", 2, VisibilityPRM),
 ]
 
 # roadmap parameters: (label, key, default, min, max, increment)
+# each planner class lists the ones it uses in its attribute "parameters"
 parameters = [
     ("Number of nodes", "num_nodes", 500, 10, 5000, 50),
     ("Connection radius", "radius", prm_proximity_radius, 10, 1000, 10),
     ("Max connections per node", "max_connections", prm_num_connections, 1, 100, 1),
+    ("Max consecutive failures", "max_failures", 100, 1, 10000, 10),
 ]
+# parameters that can be increased to extend an existing roadmap (multi-query planners)
+growing_parameters = ("num_nodes", "max_failures")
 speed_parameter = ("Speed (samples per frame)", "speed", 5, 1, 1000, 1)
 
 
@@ -78,8 +83,8 @@ def read_parameters():
 
 def create_selected_planner(values):
     planner_class = planners[context["sel_planner"].get()][2]
-    context["planner"] = planner_class(context["map"], values["num_nodes"],
-                                       values["radius"], values["max_connections"])
+    used = {key: values[key] for key in planner_class.parameters}
+    context["planner"] = planner_class(context["map"], **used)
     context["time"] = 0.0
     return context["planner"]
 
@@ -106,8 +111,9 @@ def play():
     if planner is None or not planner.multi_query:
         planner = create_selected_planner(values)   #single-query planners always start again
         if not planner.multi_query: planner.start_query(init, goal)
-    else:
-        planner.num_nodes = values["num_nodes"]
+    else:   #extends the current roadmap
+        for key in growing_parameters:
+            if key in planner.parameters: setattr(planner, key, values[key])
     context["path"] = None
     redraw_scene()
     context["state"] = State.PLAY
@@ -201,9 +207,13 @@ def update_UI_states():
     multi_query = (context["planner"] or planners[context["sel_planner"].get()][2]).multi_query
     context["solve"]["state"] = on(stopped and has_roadmap and multi_query)
     context["clear"]["state"] = on(stopped and has_roadmap)
-    set_widgets_state([context["frame_planners"], context["spin_radius"],
-                       context["spin_max_connections"]], on(can_define))
-    set_widgets_state([context["spin_num_nodes"], context["frame_map"]], on(stopped))
+    set_widgets_state([context["frame_planners"]], on(can_define))
+    set_widgets_state([context["frame_map"]], on(stopped))
+    # only the parameters used by the planner. With a roadmap, only the growing ones
+    planner_class = planners[context["sel_planner"].get()][2] if can_define else type(context["planner"])
+    for _, key, *_ in parameters:
+        editable = can_define or (stopped and key in growing_parameters)
+        context["spin_" + key]["state"] = on(key in planner_class.parameters and editable)
 
 def on_close():
     if context["end"]: return

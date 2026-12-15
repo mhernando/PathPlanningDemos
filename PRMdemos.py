@@ -11,6 +11,7 @@ goal = (850,500)
 samples_per_step = 100   #nodes added to the roadmap each time "+" is pressed
 lazy_valid_color = (0, 180, 0)          #Lazy PRM: edges checked as free
 lazy_rejected_color = (255, 130, 130)   #Lazy PRM: nodes and edges in collision
+guard_color = (255, 140, 0)             #Visibility PRM: guards
 
 
 def redraw(map, prm, path = None):
@@ -48,6 +49,7 @@ class PRM:
     2) query phase (query): init and goal are connected temporarily to the roadmap and
        A* searches the path. The same roadmap is used for any number of queries'''
     multi_query = True   #False (e.g. Lazy PRM): the roadmap is rebuilt for every query
+    parameters = ("num_nodes", "radius", "max_connections")   #used by main_prm
 
     def __init__(self, map, num_nodes = 500,
                  radius = prm_proximity_radius, max_connections = prm_num_connections):
@@ -182,6 +184,71 @@ class LazyPRM(PRM):
     def info(self):
         return (f"Collision checks: {self.roadmap.collision_checks}  A* searches: {self.searches}\n"
                 f"Rejected nodes: {len(self.rejected_nodes)}  edges: {len(self.rejected_edges)}")
+
+
+#####################VISIBILITY PRM################################
+class VisibilityPRM(PRM):
+    '''Visibility PRM (Simeon, Laumond & Nissoux). Multi query. Two kinds of nodes:
+    - guards: nodes that do not see each other. A free sample that sees no guard is a new guard
+    - connectors: a sample that sees guards of 2 or more connected components becomes a
+      connector, joined to one guard of each component (the components are merged)
+    Any other sample is discarded. The roadmap is complete when max_failures consecutive
+    samples do not produce a new guard (or there are num_nodes nodes).
+    Radius and max connections are not used: the visibility range is unlimited'''
+    parameters = ("num_nodes", "max_failures")
+
+    def __init__(self, map, num_nodes = 500, max_failures = 100):
+        super().__init__(map, num_nodes, float("inf"), 10**6)   #query: init and goal connect to every visible node
+        self.max_failures = max_failures
+        self.failures = 0            #consecutive free samples that were not a new guard
+        self.guards = []
+        self.component = {}          #node -> number of its connected component
+
+    def roadmap_complete(self):
+        return self.failures >= self.max_failures or super().roadmap_complete()
+
+    def iterate(self, max_iter):
+        for i in range(max_iter):
+            if self.roadmap_complete(): return True
+            self.iterations += 1
+            self.add_sample(self.map.random_sample())
+        return self.roadmap_complete()
+
+    def add_sample(self, q):
+        roadmap, map, canvas = self.roadmap, self.map, self.map.canvas
+        if q in roadmap.vertices or not roadmap.checkPoint(q, map): return
+        visible = {}                 #component -> first visible guard of that component
+        for g in self.guards:
+            if self.component[g] not in visible and roadmap.checkSegment(q, g, map):
+                visible[self.component[g]] = g
+        if not visible:              #new guard: a new component
+            roadmap.vertices[q] = []
+            self.guards.append(q)
+            self.component[q] = q
+            self.failures = 0
+            pygame.draw.circle(canvas, guard_color, q, 2*node_rad+1)
+            return
+        self.failures += 1
+        if len(visible) == 1: return     #it only sees one component: useless
+        roadmap.vertices[q] = []         #connector: merges all the visible components
+        for g in visible.values(): roadmap.addEdge(q, g, canvas)
+        merged = set(visible)
+        for n, c in self.component.items():
+            if c in merged: self.component[n] = q
+        self.component[q] = q
+        pygame.draw.circle(canvas, node_color, q, node_rad+1)
+
+    def draw(self, path = None):
+        canvas = self.map.canvas
+        self.roadmap.draw(canvas)
+        for g in self.guards: pygame.draw.circle(canvas, guard_color, g, 2*node_rad+1)
+        if path: self.roadmap.draw_path(path, canvas)
+
+    def info(self):
+        return (f"Guards: {len(self.guards)}  Connectors: {len(self.roadmap.vertices)-len(self.guards)}  "
+                f"Components: {len(set(self.component.values()))}\n"
+                f"Consecutive failures: {self.failures}/{self.max_failures}  "
+                f"Collision checks: {self.roadmap.collision_checks}")
 
 
 menu = '''

@@ -98,7 +98,7 @@ class PRMBase:
     def draw_path(self,path, canvas):
         pi = path[0]
         for pf in path[1:]:
-            pygame.draw.line(canvas, red, pi ,pf, 2*edge_thickness)
+            pygame.draw.line(canvas, red, pi ,pf, 4*edge_thickness)
             pi=pf
         
     def addVertex(self, qn, map):

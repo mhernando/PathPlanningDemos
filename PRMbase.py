@@ -21,7 +21,8 @@ class Node:
         return "Node value f: %d  "%self.f
 
 class Astar:
-    def __init__(self,heuristics = None):
+    def __init__(self,heuristics = None, verbose = False):
+        self.verbose=verbose
         self.closed=[]
         self.open=[]
         self.init=None
@@ -40,7 +41,7 @@ class Astar:
         return p2distance(state1,state2)
 
     def get_childs(self,n_state, graph):
-        v=graph.get_childs(n_state.state)
+        v=list(graph.get_childs(n_state.state)) #copy: do not modify the graph
         if n_state.parent and n_state.parent.state in v: v.remove(n_state.parent.state)
         childs = [Node(n,n_state.g+self.f_edge_cost(n_state.state,n),self.f_heur(n,self.goal),n_state) for n in v ]
         return childs
@@ -61,8 +62,9 @@ class Astar:
         self.open=[Node(init,0,f_h(init,goal),None)]
 
         while self.open:
-            print("explored: "+str(len(self.closed)) + " Alive: "+ str(len(self.open))+
-                  "best f: "+str(self.open[0].f))
+            if self.verbose:
+                print("explored: "+str(len(self.closed)) + " Alive: "+ str(len(self.open))+
+                      " best f: "+str(self.open[0].f))
             #ordeno abiertos
             self.open.sort(key=lambda o: o.f)
             # extraigo el mejor y lo paso a cerrados
@@ -83,8 +85,10 @@ class Astar:
 
 
 class PRMBase:
-    def __init__(self):
+    def __init__(self, radius = prm_proximity_radius, max_connections = prm_num_connections):
         self.vertices = {} #dict with vertices. Each vertex has a list of conected nodes. A node is a tuple of a pair of integers 
+        self.radius = radius                     #connection radius
+        self.max_connections = max_connections   #max number of connection attempts per new node
         
     def draw(self, canvas):
         for v, edges in self.vertices.items():
@@ -101,7 +105,7 @@ class PRMBase:
         if qn in self.vertices: return False      
         if not map.checkPoint(qn): return False
         self.vertices[qn]=[]
-        l=self.get_closests_nodes(qn,prm_proximity_radius)[:prm_num_connections]
+        l=self.get_closests_nodes(qn,self.radius)[:self.max_connections]
         for qi in l:
             if map.checkSegment(qn, qi[0]): self.addEdge(qn,qi[0])
         return True

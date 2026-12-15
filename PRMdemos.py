@@ -1,5 +1,4 @@
 import pygame
-from time import perf_counter
 from PRMbase import *
 from maps  import *
 
@@ -48,8 +47,8 @@ class PRM:
        Each new node is connected to its closest nodes (radius, max_connections)
     2) query phase (query): init and goal are connected temporarily to the roadmap and
        A* searches the path. The same roadmap is used for any number of queries'''
-    multi_query = True   #False (e.g. Lazy PRM): the roadmap is rebuilt for every query
     parameters = ("num_nodes", "radius", "max_connections")   #used by main_prm
+    lazy = False         #True: the roadmap is built without collision checking (Lazy PRM)
 
     def __init__(self, map, num_nodes = 500,
                  radius = prm_proximity_radius, max_connections = prm_num_connections):
@@ -67,7 +66,7 @@ class PRM:
         for i in range(max_iter):
             if self.roadmap_complete(): return True
             self.iterations += 1
-            self.roadmap.addVertex(self.map.random_sample(), self.map, self.map.canvas)
+            self.roadmap.addVertex(self.map.random_sample(), self.map, self.map.canvas, self.lazy)
         return self.roadmap_complete()
 
     def query(self, init, goal):
@@ -84,13 +83,15 @@ class PRM:
 
 #####################LAZY PRM######################################
 class LazyPRM(PRM):
-    '''Lazy PRM (Bohlin & Kavraki). Single query:
-    1) learning phase: the roadmap is built WITHOUT collision checking (nodes and edges)
+    '''Lazy PRM (Bohlin & Kavraki). Multi query:
+    1) learning phase: the roadmap is built WITHOUT collision checking (nodes and edges),
+       so it contains invalid nodes and edges
     2) query phase: A* finds the shortest path in the roadmap. Only the nodes and edges 
        of that path are checked. The invalid ones are removed and A* searches again,
        until a valid path is found or init and goal become disconnected.
-    iterate() performs both phases: first the roadmap, then one A* search per call'''
-    multi_query = False
+       The cleaning is kept in the roadmap for the next queries.
+    The query can be solved step by step: start_query() and then query_step() (one A* search)'''
+    lazy = True
 
     def __init__(self, map, num_nodes = 500,
                  radius = prm_proximity_radius, max_connections = prm_num_connections):
@@ -99,34 +100,27 @@ class LazyPRM(PRM):
         self.rejected_nodes = []
         self.rejected_edges = []
         self.searches = 0            #number of A* searches
-        self.query_time = 0.0
-        self.built = False           #the learning phase is over (removing nodes does not reopen it)
         self.start_query(None, None)
 
     def start_query(self, init, goal):
         self.init, self.goal = init, goal
         self.path = None             #None: not solved yet, []: no solution
-
-    def iterate(self, max_iter):
-        '''learning phase (max_iter samples per call) and then the query (one search per call).
-        Returns True when the query is finished'''
-        if not self.built:
-            for i in range(max_iter):
-                if self.roadmap_complete(): break
-                self.iterations += 1
-                self.roadmap.addVertex(self.map.random_sample(), self.map, self.map.canvas, lazy = True)
-            self.built = self.roadmap_complete()
-            return False
-        t = perf_counter()
-        finished = self.query_step()
-        self.query_time += perf_counter() - t
-        return finished
+        self.added = None            #init and goal, if added temporarily to the roadmap
 
     def query(self, init, goal):
-        '''complete query (the roadmap must be built)'''
+        '''complete query'''
         self.start_query(init, goal)
         while not self.query_step(): pass
         return self.path
+
+    def end_query(self, path):
+        '''init and goal are removed from the roadmap (and from the checked/rejected edges)'''
+        self.path = path
+        added = set(self.added or [])
+        for q in added: self.roadmap.removeVertex(q)
+        self.valid = {e for e in self.valid if e not in added and not (isinstance(e, frozenset) and e & added)}
+        self.rejected_edges = [e for e in self.rejected_edges if not added.intersection(e)]
+        return True
 
     def is_free(self, element, check):
         '''lazy collision checking: each node or edge is checked only once'''
@@ -138,18 +132,15 @@ class LazyPRM(PRM):
     def query_step(self):
         '''one A* search and the collision checking of the path found. Returns True when finished'''
         roadmap, map, canvas = self.roadmap, self.map, self.map.canvas
-        if self.searches == 0:       #first step: connect init and goal
+        if self.added is None:       #first step: connect init and goal (without checking edges)
+            self.added = []
             for q in (self.init, self.goal):
-                if not roadmap.checkPoint(q, map):
-                    self.path = []
-                    return True
+                if not roadmap.checkPoint(q, map): return self.end_query([])
                 self.valid.add(q)
-                roadmap.addVertex(q, map, canvas, lazy = True)
+                if roadmap.addVertex(q, map, canvas, lazy = True): self.added.append(q)
         self.searches += 1
         path = Astar().solve(self.init, self.goal, roadmap)
-        if not path:
-            self.path = []
-            return True
+        if not path: return self.end_query([])
         collision = False
         for q in path:      #nodes first: removing a node removes all its edges
             if not self.is_free(q, lambda: roadmap.checkPoint(q, map)):
@@ -167,9 +158,8 @@ class LazyPRM(PRM):
                 pygame.draw.line(canvas, lazy_rejected_color, q1, q2, edge_thickness)
                 collision = True
         if collision: return False
-        self.path = path
         roadmap.draw_path(path, canvas)
-        return True
+        return self.end_query(path)
 
     def draw(self, path = None):
         '''unchecked roadmap, rejected nodes and edges (light red), checked edges (green)'''

@@ -1,13 +1,12 @@
 '''PRM planner demonstrations: Tkinter control panel + Pygame map.
 Same structure as main_new.py (cooperative loop with tk.after, no threads).
 
-PRM is a multi-query planner, so the interface decouples both phases:
+PRMs are multi-query planners, so the interface decouples both phases:
   PLAY / PAUSE : learning phase. Builds (or extends) the roadmap up to "Number of nodes"
   SOLVE        : query phase. Searches a path between init and goal in the current roadmap
+                 (Lazy PRM solves it step by step and cleans the roadmap of invalid elements)
   CLEAR        : deletes the roadmap (it is also deleted when a new map is loaded)
-init and goal can be changed with the mouse without deleting the roadmap.
-Single-query planners (multi_query = False, e.g. Lazy PRM) rebuild the roadmap
-on every PLAY and solve the query automatically.'''
+init and goal can be changed with the mouse without deleting the roadmap.'''
 from enum import Enum
 from time import perf_counter
 
@@ -28,7 +27,8 @@ FRAME_PERIOD_MS = round(1000 / TARGET_FPS)
 
 class State(Enum):
     PLAY = 1    #building the roadmap
-    STOP = 2
+    QUERY = 2   #solving a query step by step (Lazy PRM)
+    STOP = 3
 
 
 context = {
@@ -44,7 +44,7 @@ context = {
 # (name, value, class)
 planners = [
     ("(1) Basic PRM", 0, PRM),
-    ("(2) Lazy PRM (single query)", 1, LazyPRM),
+    ("(2) Lazy PRM", 1, LazyPRM),
     ("(3) Visibility PRM", 2, VisibilityPRM),
 ]
 
@@ -56,7 +56,7 @@ parameters = [
     ("Max connections per node", "max_connections", prm_num_connections, 1, 100, 1),
     ("Max consecutive failures", "max_failures", 100, 1, 10000, 10),
 ]
-# parameters that can be increased to extend an existing roadmap (multi-query planners)
+# parameters that can be increased to extend an existing roadmap
 growing_parameters = ("num_nodes", "max_failures")
 speed_parameter = ("Speed (samples per frame)", "speed", 5, 1, 1000, 1)
 
@@ -108,9 +108,8 @@ def play():
     values = read_parameters()
     if values is None: return
     planner = context["planner"]
-    if planner is None or not planner.multi_query:
-        planner = create_selected_planner(values)   #single-query planners always start again
-        if not planner.multi_query: planner.start_query(init, goal)
+    if planner is None:
+        planner = create_selected_planner(values)
     else:   #extends the current roadmap
         for key in growing_parameters:
             if key in planner.parameters: setattr(planner, key, values[key])
@@ -123,22 +122,30 @@ def pause():
     context["state"] = State.STOP
     update_UI_states()
 
-def roadmap_finished():
-    context["state"] = State.STOP
-    planner = context["planner"]
-    if not planner.multi_query:     #the query has been solved by iterate()
-        context["path"], context["query_time"] = planner.path, planner.query_time
-    update_UI_states()
-
 def solve():
-    '''query phase: uses the current roadmap, which is not modified'''
+    '''query phase on the current roadmap. Planners with query_step (Lazy PRM) solve it
+    step by step in the main loop (one A* search per frame)'''
     planner = context["planner"]
     if planner is None or context["state"] != State.STOP: return
-    t = perf_counter()
-    context["path"] = planner.query(init, goal) or []
-    context["query_time"] = perf_counter() - t
+    context["path"] = None
+    context["query_time"] = 0.0
     redraw_scene()
-    if context["path"]: print("SOLUTION FOUND. Length: %.2f" % path_length(context["path"]))
+    if hasattr(planner, "query_step"):
+        planner.start_query(init, goal)
+        context["state"] = State.QUERY
+        update_UI_states()
+        return
+    t = perf_counter()
+    path = planner.query(init, goal)
+    context["query_time"] = perf_counter() - t
+    query_finished(path)
+
+def query_finished(path):
+    context["state"] = State.STOP
+    context["path"] = path or []
+    redraw_scene()
+    update_UI_states()
+    if path: print("SOLUTION FOUND. Length: %.2f" % path_length(path))
     else: print("NO SOLUTION in the roadmap: try more nodes or a bigger radius")
 
 def clear_roadmap():
@@ -199,13 +206,12 @@ def update_UI_states():
     stopped = context["state"] == State.STOP
     has_roadmap = context["planner"] is not None
     # the roadmap definition (planner, radius, connections) can only change without a roadmap
-    can_define = stopped and (not has_roadmap or not context["planner"].multi_query)
+    can_define = stopped and not has_roadmap
     on = lambda condition: "normal" if condition else "disabled"
 
     context["play"]["state"] = on(stopped)
-    context["pause"]["state"] = on(not stopped)
-    multi_query = (context["planner"] or planners[context["sel_planner"].get()][2]).multi_query
-    context["solve"]["state"] = on(stopped and has_roadmap and multi_query)
+    context["pause"]["state"] = on(context["state"] == State.PLAY)
+    context["solve"]["state"] = on(stopped and has_roadmap)
     context["clear"]["state"] = on(stopped and has_roadmap)
     set_widgets_state([context["frame_planners"]], on(can_define))
     set_widgets_state([context["frame_map"]], on(stopped))
@@ -321,6 +327,7 @@ def update_output_text():
             if context["path"]: status += f"\nSOLUTION  L: {path_length(context['path']):.2f}"
             else: status += "\nNO SOLUTION"
             status += f"  Query T: {context['query_time']:.3f} s"
+        elif context["state"] == State.QUERY: status += "\nSearching..."
         context["map"].show_text(f"Nodes: {len(roadmap.vertices)}")
     context["output"].set(status)
 
@@ -334,7 +341,12 @@ def application_tick():
         t = perf_counter()
         complete = context["planner"].iterate(get_parameter("speed") or 1)
         context["time"] += perf_counter() - t
-        if complete: roadmap_finished()
+        if complete: pause()
+    elif context["state"] == State.QUERY:
+        t = perf_counter()
+        finished = context["planner"].query_step()
+        context["query_time"] += perf_counter() - t
+        if finished: query_finished(context["planner"].path)
 
     context["map"].draw_init_and_goal(init, goal)
     update_output_text()

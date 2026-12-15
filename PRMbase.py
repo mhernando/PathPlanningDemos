@@ -57,7 +57,7 @@ class Astar:
     def solve(self, init, goal, graph):
         self.init=init
         self.goal=goal
-        self.closed=[]
+        self.closed=set()   #states already explored
         f_h=self.f_heur
         self.open=[Node(init,0,f_h(init,goal),None)]
 
@@ -69,12 +69,12 @@ class Astar:
             self.open.sort(key=lambda o: o.f)
             # extraigo el mejor y lo paso a cerrados
             current=self.open.pop(0)
-            self.closed.append(current)
+            self.closed.add(current.state)
             if current.state==goal:
                 return self.obtainPathTo(current)
             for n in self.get_childs(current, graph):
                 #si ya explorado paso de el
-                if n in self.closed: continue
+                if n.state in self.closed: continue
                 #calculo su g como +1 al actual
                 if n in self.open: #el nodo existe, actualizo la info si este es mejor
                     ind=self.open.index(n)
@@ -89,6 +89,7 @@ class PRMBase:
         self.vertices = {} #dict with vertices. Each vertex has a list of conected nodes. A node is a tuple of a pair of integers 
         self.radius = radius                     #connection radius
         self.max_connections = max_connections   #max number of connection attempts per new node
+        self.collision_checks = 0                #number of point and segment collision checks
         
     def draw(self, canvas):
         for v, edges in self.vertices.items():
@@ -101,15 +102,16 @@ class PRMBase:
             pygame.draw.line(canvas, red, pi ,pf, 4*edge_thickness)
             pi=pf
         
-    def addVertex(self, qn, map, canvas = None):
+    def addVertex(self, qn, map, canvas = None, lazy = False):
         '''adds qn if it is free and tries to connect it with the closest nodes
-        (at most max_connections within radius). If canvas, the new node and edges are drawn'''
+        (at most max_connections within radius). If canvas, the new node and edges are drawn.
+        If lazy, no collision checking is done (Lazy PRM)'''
         if qn in self.vertices: return False      
-        if not map.checkPoint(qn): return False
+        if not lazy and not self.checkPoint(qn, map): return False
         l=self.get_closests_nodes(qn,self.radius)[:self.max_connections] #before adding qn
         self.vertices[qn]=[]
         for qi in l:
-            if map.checkSegment(qn, qi[0]): self.addEdge(qn,qi[0], canvas)
+            if lazy or self.checkSegment(qn, qi[0], map): self.addEdge(qn,qi[0], canvas)
         if canvas: pygame.draw.circle(canvas, node_color , qn, node_rad, node_rad)
         return True
 
@@ -119,6 +121,18 @@ class PRMBase:
         self.vertices[v1].append(v2)
         self.vertices[v2].append(v1)
         if canvas: pygame.draw.line(canvas, yellow, v1 ,v2, edge_thickness)
+
+    def checkPoint(self, q, map):
+        self.collision_checks += 1
+        return map.checkPoint(q)
+
+    def checkSegment(self, q1, q2, map):
+        self.collision_checks += 1
+        return map.checkSegment(q1, q2)
+
+    def removeEdge(self, v1, v2):
+        self.vertices[v1].remove(v2)
+        self.vertices[v2].remove(v1)
 
     def removeVertex(self, v):
         for n in self.vertices.pop(v, []): self.vertices[n].remove(v)
@@ -156,6 +170,7 @@ class PRMBase:
         return self.vertices[v]
     def clear(self):
         self.vertices={}
+        self.collision_checks = 0
 
 #main for testing
 if __name__ == '__main__':

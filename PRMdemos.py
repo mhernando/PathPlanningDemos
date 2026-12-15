@@ -1,4 +1,5 @@
 import pygame
+from time import perf_counter
 from PRMbase import *
 from maps  import *
 
@@ -8,6 +9,8 @@ num_objects = 200
 init = (50,100)
 goal = (850,500)
 samples_per_step = 100   #nodes added to the roadmap each time "+" is pressed
+lazy_valid_color = (0, 180, 0)          #Lazy PRM: edges checked as free
+lazy_rejected_color = (255, 130, 130)   #Lazy PRM: nodes and edges in collision
 
 
 def redraw(map, prm, path = None):
@@ -72,6 +75,113 @@ class PRM:
         '''draws the whole roadmap and the path (the map must be drawn before)'''
         self.roadmap.draw(self.map.canvas)
         if path: self.roadmap.draw_path(path, self.map.canvas)
+
+    def info(self):
+        return f"Collision checks: {self.roadmap.collision_checks}"
+
+
+#####################LAZY PRM######################################
+class LazyPRM(PRM):
+    '''Lazy PRM (Bohlin & Kavraki). Single query:
+    1) learning phase: the roadmap is built WITHOUT collision checking (nodes and edges)
+    2) query phase: A* finds the shortest path in the roadmap. Only the nodes and edges 
+       of that path are checked. The invalid ones are removed and A* searches again,
+       until a valid path is found or init and goal become disconnected.
+    iterate() performs both phases: first the roadmap, then one A* search per call'''
+    multi_query = False
+
+    def __init__(self, map, num_nodes = 500,
+                 radius = prm_proximity_radius, max_connections = prm_num_connections):
+        super().__init__(map, num_nodes, radius, max_connections)
+        self.valid = set()           #nodes and edges (frozenset) already checked as free
+        self.rejected_nodes = []
+        self.rejected_edges = []
+        self.searches = 0            #number of A* searches
+        self.query_time = 0.0
+        self.built = False           #the learning phase is over (removing nodes does not reopen it)
+        self.start_query(None, None)
+
+    def start_query(self, init, goal):
+        self.init, self.goal = init, goal
+        self.path = None             #None: not solved yet, []: no solution
+
+    def iterate(self, max_iter):
+        '''learning phase (max_iter samples per call) and then the query (one search per call).
+        Returns True when the query is finished'''
+        if not self.built:
+            for i in range(max_iter):
+                if self.roadmap_complete(): break
+                self.iterations += 1
+                self.roadmap.addVertex(self.map.random_sample(), self.map, self.map.canvas, lazy = True)
+            self.built = self.roadmap_complete()
+            return False
+        t = perf_counter()
+        finished = self.query_step()
+        self.query_time += perf_counter() - t
+        return finished
+
+    def query(self, init, goal):
+        '''complete query (the roadmap must be built)'''
+        self.start_query(init, goal)
+        while not self.query_step(): pass
+        return self.path
+
+    def is_free(self, element, check):
+        '''lazy collision checking: each node or edge is checked only once'''
+        if element in self.valid: return True
+        if not check(): return False
+        self.valid.add(element)
+        return True
+
+    def query_step(self):
+        '''one A* search and the collision checking of the path found. Returns True when finished'''
+        roadmap, map, canvas = self.roadmap, self.map, self.map.canvas
+        if self.searches == 0:       #first step: connect init and goal
+            for q in (self.init, self.goal):
+                if not roadmap.checkPoint(q, map):
+                    self.path = []
+                    return True
+                self.valid.add(q)
+                roadmap.addVertex(q, map, canvas, lazy = True)
+        self.searches += 1
+        path = Astar().solve(self.init, self.goal, roadmap)
+        if not path:
+            self.path = []
+            return True
+        collision = False
+        for q in path:      #nodes first: removing a node removes all its edges
+            if not self.is_free(q, lambda: roadmap.checkPoint(q, map)):
+                roadmap.removeVertex(q)
+                self.rejected_nodes.append(q)
+                pygame.draw.circle(canvas, lazy_rejected_color, q, node_rad+1)
+                collision = True
+        if collision: return False
+        for q1, q2 in zip(path[:-1], path[1:]):
+            if self.is_free(frozenset((q1, q2)), lambda: roadmap.checkSegment(q1, q2, map)):
+                pygame.draw.line(canvas, lazy_valid_color, q1, q2, 2*edge_thickness)
+            else:
+                roadmap.removeEdge(q1, q2)
+                self.rejected_edges.append((q1, q2))
+                pygame.draw.line(canvas, lazy_rejected_color, q1, q2, edge_thickness)
+                collision = True
+        if collision: return False
+        self.path = path
+        roadmap.draw_path(path, canvas)
+        return True
+
+    def draw(self, path = None):
+        '''unchecked roadmap, rejected nodes and edges (light red), checked edges (green)'''
+        canvas = self.map.canvas
+        self.roadmap.draw(canvas)
+        for q1, q2 in self.rejected_edges: pygame.draw.line(canvas, lazy_rejected_color, q1, q2, edge_thickness)
+        for q in self.rejected_nodes: pygame.draw.circle(canvas, lazy_rejected_color, q, node_rad+1)
+        for e in self.valid:
+            if isinstance(e, frozenset): pygame.draw.line(canvas, lazy_valid_color, *e, 2*edge_thickness)
+        if path: self.roadmap.draw_path(path, canvas)
+
+    def info(self):
+        return (f"Collision checks: {self.roadmap.collision_checks}  A* searches: {self.searches}\n"
+                f"Rejected nodes: {len(self.rejected_nodes)}  edges: {len(self.rejected_edges)}")
 
 
 menu = '''

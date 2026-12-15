@@ -38,11 +38,13 @@ context = {
     "state": State.STOP,
     "end": False,
     "time": 0.0,        #computation time of the learning phase
+    "query_time": 0.0,  #computation time of the last query
 }
 
-# (name, value, class). Lazy PRM and Visibility PRM will be added here
+# (name, value, class). Visibility PRM will be added here
 planners = [
     ("(1) Basic PRM", 0, PRM),
+    ("(2) Lazy PRM (single query)", 1, LazyPRM),
 ]
 
 # roadmap parameters: (label, key, default, min, max, increment)
@@ -102,7 +104,8 @@ def play():
     if values is None: return
     planner = context["planner"]
     if planner is None or not planner.multi_query:
-        create_selected_planner(values)     #single-query planners always start again
+        planner = create_selected_planner(values)   #single-query planners always start again
+        if not planner.multi_query: planner.start_query(init, goal)
     else:
         planner.num_nodes = values["num_nodes"]
     context["path"] = None
@@ -116,14 +119,18 @@ def pause():
 
 def roadmap_finished():
     context["state"] = State.STOP
-    if not context["planner"].multi_query: solve()
+    planner = context["planner"]
+    if not planner.multi_query:     #the query has been solved by iterate()
+        context["path"], context["query_time"] = planner.path, planner.query_time
     update_UI_states()
 
 def solve():
     '''query phase: uses the current roadmap, which is not modified'''
     planner = context["planner"]
     if planner is None or context["state"] != State.STOP: return
+    t = perf_counter()
     context["path"] = planner.query(init, goal) or []
+    context["query_time"] = perf_counter() - t
     redraw_scene()
     if context["path"]: print("SOLUTION FOUND. Length: %.2f" % path_length(context["path"]))
     else: print("NO SOLUTION in the roadmap: try more nodes or a bigger radius")
@@ -191,7 +198,8 @@ def update_UI_states():
 
     context["play"]["state"] = on(stopped)
     context["pause"]["state"] = on(not stopped)
-    context["solve"]["state"] = on(stopped and has_roadmap)
+    multi_query = (context["planner"] or planners[context["sel_planner"].get()][2]).multi_query
+    context["solve"]["state"] = on(stopped and has_roadmap and multi_query)
     context["clear"]["state"] = on(stopped and has_roadmap)
     set_widgets_state([context["frame_planners"], context["spin_radius"],
                        context["spin_max_connections"]], on(can_define))
@@ -224,7 +232,7 @@ def init_gui_window():
     context["sel_planner"] = tk.IntVar(value=0)
     context["frame_planners"] = frame = tk.Frame(root, borderwidth=2, relief=tk.GROOVE)
     for option, value, _ in planners:
-        tk.Radiobutton(frame, text=option, padx=20, value=value,
+        tk.Radiobutton(frame, text=option, padx=20, value=value, command=update_UI_states,
                        variable=context["sel_planner"]).pack(anchor=tk.W)
     frame.pack(padx=5, pady=5, fill=tk.X)
 
@@ -298,9 +306,11 @@ def update_output_text():
         roadmap = planner.roadmap
         status = (f"Nodes: {len(roadmap.vertices)}/{planner.num_nodes}  "
                   f"Edges: {roadmap.num_edges()}  Samples: {planner.iterations}  "
-                  f"T: {context['time']:.2f} s")
-        if context["path"]: status += f"\nSOLUTION  L: {path_length(context['path']):.2f}"
-        elif context["path"] is not None: status += "\nNO SOLUTION"
+                  f"T: {context['time']:.2f} s\n{planner.info()}")
+        if context["path"] is not None:
+            if context["path"]: status += f"\nSOLUTION  L: {path_length(context['path']):.2f}"
+            else: status += "\nNO SOLUTION"
+            status += f"  Query T: {context['query_time']:.3f} s"
         context["map"].show_text(f"Nodes: {len(roadmap.vertices)}")
     context["output"].set(status)
 

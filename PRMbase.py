@@ -106,8 +106,8 @@ class PRMBase:
         (at most max_connections within radius). If canvas, the new node and edges are drawn'''
         if qn in self.vertices: return False      
         if not map.checkPoint(qn): return False
+        l=self.get_closests_nodes(qn,self.radius)[:self.max_connections] #before adding qn
         self.vertices[qn]=[]
-        l=self.get_closests_nodes(qn,self.radius)[:self.max_connections]
         for qi in l:
             if map.checkSegment(qn, qi[0]): self.addEdge(qn,qi[0], canvas)
         if canvas: pygame.draw.circle(canvas, node_color , qn, node_rad, node_rad)
@@ -119,6 +119,19 @@ class PRMBase:
         self.vertices[v1].append(v2)
         self.vertices[v2].append(v1)
         if canvas: pygame.draw.line(canvas, yellow, v1 ,v2, edge_thickness)
+
+    def removeVertex(self, v):
+        for n in self.vertices.pop(v, []): self.vertices[n].remove(v)
+
+    def query(self, init, goal, map):
+        '''multi-query: init and goal are connected temporarily to the roadmap,
+        A* searches the path and then they are removed, so the roadmap is not modified'''
+        added = [q for q in (init, goal) if q not in self.vertices]
+        path = None
+        if all(self.addVertex(q, map) for q in added):
+            path = Astar().solve(init, goal, self)
+        for q in added: self.removeVertex(q)
+        return path
 
     def num_edges(self):
         return sum(len(e) for e in self.vertices.values())//2

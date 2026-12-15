@@ -26,14 +26,8 @@ def reloadMap(map, prm, rects):
     redraw(map, prm)
 
 def solve(map, prm):
-    '''query phase: connects init and goal to the roadmap and searches with A*'''
-    if init not in prm.vertices and not prm.addVertex(init, map):
-        print("Init is not valid: NO SOLUTION")
-        return None
-    if goal not in prm.vertices and not prm.addVertex(goal, map):
-        print("Goal is not valid: NO SOLUTION")
-        return None
-    path = Astar().solve(init, goal, prm)
+    '''query phase: init and goal are connected temporarily to the roadmap and A* searches'''
+    path = prm.query(init, goal, map)
     if path: print("SOLUTION FOUND with %d nodes in the roadmap" % len(prm.vertices))
     else: print("NO SOLUTION in the current roadmap: add more nodes (+)")
     return path
@@ -45,46 +39,39 @@ def path_length(path):
 
 #####################PRM BASIC (incremental, used by main_prm)######################
 class PRM:
-    '''Basic PRM:
-    1) learning phase: random samples are added until the roadmap has num_nodes
-       each new node is connected to its closest nodes (radius, max_connections)
-    2) query phase: init and goal are connected to the roadmap and A* searches the path'''
-    def __init__(self, map, init, goal, num_nodes = 500,
+    '''Basic PRM. It is a multi-query planner, so both phases are independent:
+    1) learning phase (iterate): random samples are added until the roadmap has num_nodes.
+       Each new node is connected to its closest nodes (radius, max_connections)
+    2) query phase (query): init and goal are connected temporarily to the roadmap and
+       A* searches the path. The same roadmap is used for any number of queries'''
+    multi_query = True   #False (e.g. Lazy PRM): the roadmap is rebuilt for every query
+
+    def __init__(self, map, num_nodes = 500,
                  radius = prm_proximity_radius, max_connections = prm_num_connections):
         self.map = map
-        self.init = init
-        self.goal = goal
         self.num_nodes = num_nodes
         self.roadmap = PRMBase(radius, max_connections)
         self.iterations = 0     #number of random samples (valid or not)
-        self.path = None
-        self.finished = False
+
+    def roadmap_complete(self):
+        return len(self.roadmap.vertices) >= self.num_nodes
 
     def iterate(self, max_iter):
-        '''performs max_iter samples of the learning phase.
-        When the roadmap is complete the query is solved. Returns True if finished'''
-        if self.finished: return True
+        '''performs at most max_iter samples of the learning phase.
+        Returns True when the roadmap is complete'''
         for i in range(max_iter):
-            if len(self.roadmap.vertices) >= self.num_nodes:
-                self.query()
-                return True
+            if self.roadmap_complete(): return True
             self.iterations += 1
             self.roadmap.addVertex(self.map.random_sample(), self.map, self.map.canvas)
-        return False
+        return self.roadmap_complete()
 
-    def query(self):
-        self.finished = True
-        roadmap, map = self.roadmap, self.map
-        for q in (self.init, self.goal):
-            if q not in roadmap.vertices and not roadmap.addVertex(q, map, map.canvas):
-                print("Init or goal not valid: NO SOLUTION")
-                return None
-        self.path = Astar().solve(self.init, self.goal, roadmap)
-        if self.path:
-            roadmap.draw_path(self.path, map.canvas)
-            print("SOLUTION FOUND. Length: %.2f" % path_length(self.path))
-        else: print("NO SOLUTION in the roadmap: try more nodes or a bigger radius")
-        return self.path
+    def query(self, init, goal):
+        return self.roadmap.query(init, goal, self.map)
+
+    def draw(self, path = None):
+        '''draws the whole roadmap and the path (the map must be drawn before)'''
+        self.roadmap.draw(self.map.canvas)
+        if path: self.roadmap.draw_path(path, self.map.canvas)
 
 
 menu = '''

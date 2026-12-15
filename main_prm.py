@@ -1,5 +1,13 @@
 '''PRM planner demonstrations: Tkinter control panel + Pygame map.
-Same structure as main_new.py (cooperative loop with tk.after, no threads)'''
+Same structure as main_new.py (cooperative loop with tk.after, no threads).
+
+PRM is a multi-query planner, so the interface decouples both phases:
+  PLAY / PAUSE : learning phase. Builds (or extends) the roadmap up to "Number of nodes"
+  SOLVE        : query phase. Searches a path between init and goal in the current roadmap
+  CLEAR        : deletes the roadmap (it is also deleted when a new map is loaded)
+init and goal can be changed with the mouse without deleting the roadmap.
+Single-query planners (multi_query = False, e.g. Lazy PRM) rebuild the roadmap
+on every PLAY and solve the query automatically.'''
 from enum import Enum
 from time import perf_counter
 
@@ -19,17 +27,17 @@ FRAME_PERIOD_MS = round(1000 / TARGET_FPS)
 
 
 class State(Enum):
-    PLAY = 1
-    PAUSE = 2
-    STOP = 3
+    PLAY = 1    #building the roadmap
+    STOP = 2
 
 
 context = {
-    "planner": None,
+    "planner": None,    #planner that holds the roadmap (None: no roadmap)
+    "path": None,       #result of the last query: list of points, [] no solution, None not solved
     "map": None,
     "state": State.STOP,
     "end": False,
-    "time": 0.0,        #computation time of the current planner
+    "time": 0.0,        #computation time of the learning phase
 }
 
 # (name, value, class). Lazy PRM and Visibility PRM will be added here
@@ -37,17 +45,17 @@ planners = [
     ("(1) Basic PRM", 0, PRM),
 ]
 
-# (label, key, default, min, max, increment)
+# roadmap parameters: (label, key, default, min, max, increment)
 parameters = [
     ("Number of nodes", "num_nodes", 500, 10, 5000, 50),
     ("Connection radius", "radius", prm_proximity_radius, 10, 1000, 10),
     ("Max connections per node", "max_connections", prm_num_connections, 1, 100, 1),
-    ("Speed (samples per frame)", "speed", 5, 1, 1000, 1),
 ]
+speed_parameter = ("Speed (samples per frame)", "speed", 5, 1, 1000, 1)
 
 
 # ---------------------------------------------------------------------
-# Planner creation
+# Planner creation and parameters
 # ---------------------------------------------------------------------
 def get_parameter(key):
     '''reads a parameter from the GUI. Returns None if it is not a valid integer'''
@@ -56,56 +64,88 @@ def get_parameter(key):
     except (ValueError, tk.TclError):
         return None
 
-def create_selected_planner():
-    values = {key: get_parameter(key) for _, key, *_ in parameters}
+def read_parameters():
+    '''returns a dict with the roadmap parameters or None (and shows an error) if not valid'''
+    values = {}
     for label, key, _, vmin, vmax, _ in parameters:
+        values[key] = get_parameter(key)
         if values[key] is None or not vmin <= values[key] <= vmax:
             messagebox.showerror("Error", f"{label} must be an integer in [{vmin}, {vmax}]")
             return None
+    return values
+
+def create_selected_planner(values):
     planner_class = planners[context["sel_planner"].get()][2]
-    map_ = context["map"]
-    map_.draw()
-    context["planner"] = planner_class(map_, init, goal, values["num_nodes"],
+    context["planner"] = planner_class(context["map"], values["num_nodes"],
                                        values["radius"], values["max_connections"])
     context["time"] = 0.0
     return context["planner"]
 
 
 # ---------------------------------------------------------------------
+# Drawing
+# ---------------------------------------------------------------------
+def redraw_scene():
+    '''map + roadmap + last path + init and goal'''
+    map_ = context["map"]
+    map_.draw()
+    if context["planner"]: context["planner"].draw(context["path"])
+    map_.draw_init_and_goal(init, goal)
+
+
+# ---------------------------------------------------------------------
 # GUI callbacks
 # ---------------------------------------------------------------------
 def play():
-    if context["state"] == State.STOP and not create_selected_planner():
-        return
+    '''learning phase: builds a new roadmap or extends the current one'''
+    values = read_parameters()
+    if values is None: return
+    planner = context["planner"]
+    if planner is None or not planner.multi_query:
+        create_selected_planner(values)     #single-query planners always start again
+    else:
+        planner.num_nodes = values["num_nodes"]
+    context["path"] = None
+    redraw_scene()
     context["state"] = State.PLAY
     update_UI_states()
 
 def pause():
-    if context["state"] == State.PLAY:
-        context["state"] = State.PAUSE
-        update_UI_states()
-
-def stop():
     context["state"] = State.STOP
     update_UI_states()
 
-def frame_state(frame, state):
-    for child in frame.winfo_children():
-        try:
-            child.configure(state=state)
-        except tk.TclError:
-            frame_state(child, state)   #frames inside frames
+def roadmap_finished():
+    context["state"] = State.STOP
+    if not context["planner"].multi_query: solve()
+    update_UI_states()
 
+def solve():
+    '''query phase: uses the current roadmap, which is not modified'''
+    planner = context["planner"]
+    if planner is None or context["state"] != State.STOP: return
+    context["path"] = planner.query(init, goal) or []
+    redraw_scene()
+    if context["path"]: print("SOLUTION FOUND. Length: %.2f" % path_length(context["path"]))
+    else: print("NO SOLUTION in the roadmap: try more nodes or a bigger radius")
 
-# ---------------------------------------------------------------------
-# Map handling
-# ---------------------------------------------------------------------
-def redraw_map():
-    map_ = context["map"]
-    map_.draw()
-    map_.draw_init_and_goal(init, goal)
+def clear_roadmap():
+    if context["state"] != State.STOP: return
     context["planner"] = None
+    context["path"] = None
+    redraw_scene()
+    update_UI_states()
 
+def set_widgets_state(widgets, state):
+    for widget in widgets:
+        try:
+            widget.configure(state=state)
+        except tk.TclError:
+            set_widgets_state(widget.winfo_children(), state)   #frames inside frames
+
+
+# ---------------------------------------------------------------------
+# Map handling (a new map always deletes the roadmap)
+# ---------------------------------------------------------------------
 def set_map(index):
     global init, goal
     if context["state"] != State.STOP: return
@@ -114,7 +154,7 @@ def set_map(index):
     else:
         init, goal = maps[index].init, maps[index].goal
         context["map"].loadMap(maps[index].map, [init, goal])
-    redraw_map()
+    clear_roadmap()
 
 def load_map():
     global init, goal
@@ -124,7 +164,7 @@ def load_map():
     if not file_name: return
     try:
         init, goal = context["map"].load_map_from_file(file_name)
-        redraw_map()
+        clear_roadmap()
     except Exception as error:
         messagebox.showerror("Error", f"Could not load the map:\n{error}")
 
@@ -143,13 +183,19 @@ def save_map():
 # GUI state and initialization
 # ---------------------------------------------------------------------
 def update_UI_states():
-    state = context["state"]
-    context["play"]["state"] = "disabled" if state == State.PLAY else "normal"
-    context["pause"]["state"] = "normal" if state == State.PLAY else "disabled"
-    context["stop"]["state"] = "disabled" if state == State.STOP else "normal"
-    controls = "normal" if state == State.STOP else "disabled"
-    for frame in ("frame_planners", "frame_params", "frame_map"):
-        frame_state(context[frame], controls)
+    stopped = context["state"] == State.STOP
+    has_roadmap = context["planner"] is not None
+    # the roadmap definition (planner, radius, connections) can only change without a roadmap
+    can_define = stopped and (not has_roadmap or not context["planner"].multi_query)
+    on = lambda condition: "normal" if condition else "disabled"
+
+    context["play"]["state"] = on(stopped)
+    context["pause"]["state"] = on(not stopped)
+    context["solve"]["state"] = on(stopped and has_roadmap)
+    context["clear"]["state"] = on(stopped and has_roadmap)
+    set_widgets_state([context["frame_planners"], context["spin_radius"],
+                       context["spin_max_connections"]], on(can_define))
+    set_widgets_state([context["spin_num_nodes"], context["frame_map"]], on(stopped))
 
 def on_close():
     if context["end"]: return
@@ -161,6 +207,13 @@ def on_close():
     except pygame.error: pass
     try: context["gui"].destroy()
     except tk.TclError: pass
+
+def add_parameter(frame, row, label, key, default, vmin, vmax, inc):
+    tk.Label(frame, text=label).grid(row=row, column=0, padx=5, pady=2, sticky="w")
+    context["param_" + key] = var = tk.StringVar(value=str(default))
+    context["spin_" + key] = tk.Spinbox(frame, from_=vmin, to=vmax, increment=inc,
+                                        width=7, textvariable=var)
+    context["spin_" + key].grid(row=row, column=1, padx=5, pady=2)
 
 def init_gui_window():
     context["gui"] = root = tk.Tk()
@@ -175,21 +228,31 @@ def init_gui_window():
                        variable=context["sel_planner"]).pack(anchor=tk.W)
     frame.pack(padx=5, pady=5, fill=tk.X)
 
-    # Parameters
-    context["frame_params"] = frame = tk.Frame(root, borderwidth=2, relief=tk.GROOVE)
-    for row, (label, key, default, vmin, vmax, inc) in enumerate(parameters):
-        tk.Label(frame, text=label).grid(row=row, column=0, padx=5, pady=2, sticky="w")
-        context["param_" + key] = var = tk.StringVar(value=str(default))
-        tk.Spinbox(frame, from_=vmin, to=vmax, increment=inc, width=7,
-                   textvariable=var).grid(row=row, column=1, padx=5, pady=2)
+    # Roadmap parameters
+    frame = tk.Frame(root, borderwidth=2, relief=tk.GROOVE)
+    for row, parameter in enumerate(parameters):
+        add_parameter(frame, row, *parameter)
     frame.pack(padx=5, pady=5, fill=tk.X)
 
-    # Control buttons
-    frame = tk.Frame(root)
-    for name, command in (("PLAY", play), ("PAUSE", pause), ("STOP", stop)):
-        context[name.lower()] = button = tk.Button(frame, text=name, command=command)
-        button.pack(side=tk.LEFT, padx=4, pady=10)
-    frame.pack(padx=5, pady=5)
+    # Learning phase: PLAY / PAUSE and speed
+    frame = tk.Frame(root, borderwidth=2, relief=tk.GROOVE)
+    tk.Label(frame, text="Roadmap:").grid(row=0, column=0, padx=5, sticky="w")
+    for column, (name, command) in enumerate((("PLAY", play), ("PAUSE", pause), ("CLEAR", clear_roadmap))):
+        context[name.lower()] = tk.Button(frame, text=name, width=7, command=command)
+        context[name.lower()].grid(row=0, column=column + 1, padx=3, pady=8)
+    speed = tk.Frame(frame)
+    add_parameter(speed, 0, *speed_parameter)
+    speed.grid(row=1, column=0, columnspan=4, sticky="w")
+    frame.pack(padx=5, pady=5, fill=tk.X)
+
+    # Query phase
+    frame = tk.Frame(root, borderwidth=2, relief=tk.GROOVE)
+    tk.Label(frame, text="Query:").pack(side=tk.LEFT, padx=5)
+    context["solve"] = tk.Button(frame, text="SOLVE", width=7, command=solve)
+    context["solve"].pack(side=tk.LEFT, padx=3, pady=8)
+    tk.Label(frame, text="mouse: left=init, right=goal",
+             font=("Arial", 8)).pack(side=tk.LEFT, padx=5)
+    frame.pack(padx=5, pady=5, fill=tk.X)
 
     # Status output
     context["output"] = tk.StringVar(value="...")
@@ -207,8 +270,6 @@ def init_gui_window():
     tk.Button(frame, text="LOAD MAP", command=load_map).pack(fill=tk.X)
     frame.pack(padx=5, pady=5, fill=tk.X)
 
-    tk.Label(root, text="Mouse on map (STOP): left=init, right=goal",
-             font=("Arial", 8)).pack(padx=5, pady=5)
     update_UI_states()
 
 
@@ -216,6 +277,7 @@ def init_gui_window():
 # Pygame events, status and main loop
 # ---------------------------------------------------------------------
 def process_pygame_events():
+    '''init and goal can be changed while stopped. The roadmap is kept'''
     global init, goal
     for event in pygame.event.get():
         if event.type == pygame.QUIT:
@@ -225,22 +287,22 @@ def process_pygame_events():
             if event.button == 1: init = event.pos
             elif event.button == 3: goal = event.pos
             else: continue
-            redraw_map()
+            context["path"] = None
+            redraw_scene()
 
 def update_output_text():
     planner = context["planner"]
     if planner is None:
-        status = "Press PLAY"
+        status = "No roadmap: press PLAY to build it"
     else:
         roadmap = planner.roadmap
-        status = (f"Nodes: {len(roadmap.vertices)}  Edges: {roadmap.num_edges()}  "
-                  f"Samples: {planner.iterations}  T: {context['time']:.2f} s")
-        if planner.finished:
-            if planner.path: status += f"\nSOLUTION  L: {path_length(planner.path):.2f}"
-            else: status += "\nNO SOLUTION"
+        status = (f"Nodes: {len(roadmap.vertices)}/{planner.num_nodes}  "
+                  f"Edges: {roadmap.num_edges()}  Samples: {planner.iterations}  "
+                  f"T: {context['time']:.2f} s")
+        if context["path"]: status += f"\nSOLUTION  L: {path_length(context['path']):.2f}"
+        elif context["path"] is not None: status += "\nNO SOLUTION"
+        context["map"].show_text(f"Nodes: {len(roadmap.vertices)}")
     context["output"].set(status)
-    if planner is not None:
-        context["map"].show_text(f"Nodes: {len(planner.roadmap.vertices)}")
 
 def application_tick():
     if context["end"]: return
@@ -248,12 +310,11 @@ def application_tick():
     process_pygame_events()
     if context["end"]: return
 
-    planner = context["planner"]
-    if context["state"] == State.PLAY and planner:
+    if context["state"] == State.PLAY:
         t = perf_counter()
-        finished = planner.iterate(get_parameter("speed") or 1)
+        complete = context["planner"].iterate(get_parameter("speed") or 1)
         context["time"] += perf_counter() - t
-        if finished: stop()
+        if complete: roadmap_finished()
 
     context["map"].draw_init_and_goal(init, goal)
     update_output_text()
@@ -279,7 +340,7 @@ if __name__ == "__main__":
     init_gui_window()
     context["map"] = BaseMap(*map_size)
     context["map"].loadMap(map1, [init, goal])
-    redraw_map()
+    redraw_scene()
     pygame.display.flip()
 
     context["after_id"] = context["gui"].after(0, application_tick)

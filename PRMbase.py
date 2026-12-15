@@ -101,20 +101,27 @@ class PRMBase:
             pygame.draw.line(canvas, red, pi ,pf, 4*edge_thickness)
             pi=pf
         
-    def addVertex(self, qn, map):
+    def addVertex(self, qn, map, canvas = None):
+        '''adds qn if it is free and tries to connect it with the closest nodes
+        (at most max_connections within radius). If canvas, the new node and edges are drawn'''
         if qn in self.vertices: return False      
         if not map.checkPoint(qn): return False
         self.vertices[qn]=[]
         l=self.get_closests_nodes(qn,self.radius)[:self.max_connections]
         for qi in l:
-            if map.checkSegment(qn, qi[0]): self.addEdge(qn,qi[0])
+            if map.checkSegment(qn, qi[0]): self.addEdge(qn,qi[0], canvas)
+        if canvas: pygame.draw.circle(canvas, node_color , qn, node_rad, node_rad)
         return True
 
-    def addEdge(self, v1,v2):
+    def addEdge(self, v1,v2, canvas = None):
         if v1 not in self.vertices: self.vertices[v1]=[]
         if v2 not in self.vertices: self.vertices[v2]=[]
         self.vertices[v1].append(v2)
         self.vertices[v2].append(v1)
+        if canvas: pygame.draw.line(canvas, yellow, v1 ,v2, edge_thickness)
+
+    def num_edges(self):
+        return sum(len(e) for e in self.vertices.values())//2
 
     def get_closests_nodes(self,p,r):
         '''retrieves a list of tuples with vertexes and the distance to p less than r

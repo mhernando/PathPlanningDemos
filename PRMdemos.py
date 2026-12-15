@@ -39,6 +39,54 @@ def solve(map, prm):
     return path
 
 
+def path_length(path):
+    if not path: return 0
+    return sum(p2distance(p1,p2) for p1,p2 in zip(path[:-1],path[1:]))
+
+#####################PRM BASIC (incremental, used by main_prm)######################
+class PRM:
+    '''Basic PRM:
+    1) learning phase: random samples are added until the roadmap has num_nodes
+       each new node is connected to its closest nodes (radius, max_connections)
+    2) query phase: init and goal are connected to the roadmap and A* searches the path'''
+    def __init__(self, map, init, goal, num_nodes = 500,
+                 radius = prm_proximity_radius, max_connections = prm_num_connections):
+        self.map = map
+        self.init = init
+        self.goal = goal
+        self.num_nodes = num_nodes
+        self.roadmap = PRMBase(radius, max_connections)
+        self.iterations = 0     #number of random samples (valid or not)
+        self.path = None
+        self.finished = False
+
+    def iterate(self, max_iter):
+        '''performs max_iter samples of the learning phase.
+        When the roadmap is complete the query is solved. Returns True if finished'''
+        if self.finished: return True
+        for i in range(max_iter):
+            if len(self.roadmap.vertices) >= self.num_nodes:
+                self.query()
+                return True
+            self.iterations += 1
+            self.roadmap.addVertex(self.map.random_sample(), self.map, self.map.canvas)
+        return False
+
+    def query(self):
+        self.finished = True
+        roadmap, map = self.roadmap, self.map
+        for q in (self.init, self.goal):
+            if q not in roadmap.vertices and not roadmap.addVertex(q, map, map.canvas):
+                print("Init or goal not valid: NO SOLUTION")
+                return None
+        self.path = Astar().solve(self.init, self.goal, roadmap)
+        if self.path:
+            roadmap.draw_path(self.path, map.canvas)
+            print("SOLUTION FOUND. Length: %.2f" % path_length(self.path))
+        else: print("NO SOLUTION in the roadmap: try more nodes or a bigger radius")
+        return self.path
+
+
 menu = '''
 PRM PLANNER DEMOS - Miguel Hernando
 Press any key to start:
